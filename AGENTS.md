@@ -16,5 +16,7 @@ separate explicit approval before becoming available. Do not unpublish routinely
 
 ## Shared Spry agent rules
 
-Before working here, read the [Spry agent recipe](https://github.com/spryinc/platform-dev/blob/develop/AGENT-RECIPE.md).
-In a Spry workspace, use `../platform-dev/AGENT-RECIPE.md`.
+Spry team contributors should read the [Spry agent recipe](https://github.com/spryinc/platform-dev/blob/develop/AGENT-RECIPE.md).
+The recipe requires Spry organization access. In a Spry workspace, use
+`../platform-dev/AGENT-RECIPE.md`. External contributors can follow the SDK
+development and publication guidance above.
