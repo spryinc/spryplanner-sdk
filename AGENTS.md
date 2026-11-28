@@ -14,6 +14,15 @@ Installation, external API and deployed acceptance always require fresh evidence
 The npm bootstrap placeholder is not an SDK release; staged content requires
 separate explicit approval before becoming available. Do not unpublish routinely.
 
+## Verification selection
+
+Every new GitHub, local hook, or other verification check must opt in. Register
+the source, fixture, configuration, and dependency inputs that require it.
+Run the check only for an affected input or an explicitly requested scope.
+Cover an affected case and an unrelated case in the existing selector fixtures.
+Required result checks may report an empty selection. They must not run
+unselected tests, builds, or validators.
+
 ## Shared Spry agent rules
 
 Spry team contributors should read the [Spry agent recipe](https://github.com/spryinc/platform-dev/blob/develop/AGENT-RECIPE.md).
