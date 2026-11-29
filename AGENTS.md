@@ -22,3 +22,10 @@ Run the check only for an affected input or an explicitly requested scope.
 Cover an affected case and an unrelated case in the existing selector fixtures.
 Required result checks may report an empty selection. They must not run
 unselected tests, builds, or validators.
+
+## Shared Spry agent rules
+
+Spry team contributors should read the [Spry agent recipe](https://github.com/spryinc/platform-dev/blob/develop/AGENT-RECIPE.md).
+The recipe requires Spry organization access. In a Spry workspace, use
+`../platform-dev/AGENT-RECIPE.md`. External contributors can follow the SDK
+development and publication guidance above.
