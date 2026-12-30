@@ -172,12 +172,11 @@ jobs:
 
           # This job is serialized by SHA across all event types. Read the
           # current PR and review state only after acquiring that slot.
-          prs = [pr for pr in pages(f'{repo}/pulls?state=open') if pr['head']['sha'] == sha]
-          if not prs:
-              raise SystemExit(0)
-
           payload = {'context': context, 'target_url': run_url}
           try:
+              prs = [pr for pr in pages(f'{repo}/pulls?state=open') if pr['head']['sha'] == sha]
+              if not prs:
+                  raise SystemExit(0)
               findings = [inspect(pr) for pr in prs]
               invalid = any(findings)
           except Exception:
