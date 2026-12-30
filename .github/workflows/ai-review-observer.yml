@@ -1,0 +1,14 @@
+name: AI review activity
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+permissions: {}
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Signal review activity
+        run: echo "Refresh review attribution from the trusted workflow."

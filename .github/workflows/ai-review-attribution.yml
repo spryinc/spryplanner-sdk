@@ -1,0 +1,193 @@
+name: AI review attribution
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review, closed]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_run:
+    workflows: [AI review activity]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  pull-requests: read
+  issues: read
+  statuses: write
+
+# The evaluator runs from the trusted base or default branch. It reads PR
+# activity through GitHub's API without checking out or executing PR code.
+jobs:
+  resolve:
+    if: ${{ github.event_name != 'issue_comment' || github.event.issue.pull_request }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      commits: ${{ steps.targets.outputs.commits }}
+    steps:
+      - name: Resolve affected PR commits
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          import urllib.parse
+
+          with open(os.environ['GITHUB_EVENT_PATH']) as event_file:
+              event = json.load(event_file)
+          repo = '/repos/' + os.environ['GITHUB_REPOSITORY']
+
+          def read(path, paginate=False):
+              args = ['gh', 'api', path]
+              if paginate:
+                  args += ['--paginate', '--slurp']
+              data = json.loads(subprocess.check_output(args))
+              return [item for page in data for item in page] if paginate else data
+
+          name = os.environ['GITHUB_EVENT_NAME']
+          commits = set()
+          if name == 'workflow_run':
+              run = event['workflow_run']
+              source = run.get('head_repository')
+              branch = run.get('head_branch')
+              if source and branch:
+                  query = urllib.parse.urlencode({'head': source['owner']['login'] + ':' + branch})
+                  commits.update(pr['head']['sha'] for pr in read(f'{repo}/pulls?state=open&{query}', True)
+                                 if (pr['head'].get('repo') or {}).get('id') == source['id'])
+              for pull in run.get('pull_requests', []):
+                  commits.add(read(f'{repo}/pulls/{pull["number"]}')['head']['sha'])
+          elif name == 'workflow_dispatch':
+              commits.update(pr['head']['sha'] for pr in read(f'{repo}/pulls?state=open', True))
+          else:
+              number = (event.get('pull_request') or event['issue'])['number']
+              commits.add(read(f'{repo}/pulls/{number}')['head']['sha'])
+              if name == 'pull_request_target' and event.get('before'):
+                  commits.add(event['before'])
+
+          validated = sorted(commit for commit in commits if re.fullmatch('[0-9a-f]{40}', commit))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('commits=' + json.dumps(validated), file=output)
+
+  verify:
+    needs: resolve
+    if: needs.resolve.outputs.commits != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: ${{ fromJSON(needs.resolve.outputs.commits) }}
+    concurrency:
+      group: ai-review-attribution-${{ matrix.commit }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check review labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_COMMIT: ${{ matrix.commit }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import urllib.request
+
+          context = 'AI review attribution'
+          repo = '/repos/' + os.environ['GITHUB_REPOSITORY']
+          base = os.environ['GITHUB_API_URL']
+          sha = os.environ['REVIEW_COMMIT']
+          if not re.fullmatch('[0-9a-f]{40}', sha):
+              raise RuntimeError('Invalid review commit SHA')
+          run_url = (os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']
+                     + '/actions/runs/' + os.environ['GITHUB_RUN_ID'])
+
+          field = r'[^\s(),<>](?:[^\r\n\t(),<>]*[^\s(),<>])?'
+          label = re.compile(rf'AI review \({field}, {field}\)')
+          declaration = re.compile(r'^[\s#*_]*AI review(?:[ \t]*(?:[(:—–*-]|$))', re.IGNORECASE)
+          ai_reviewers = {
+              'chatgpt-codex-connector[bot]', 'claude[bot]', 'claude-code[bot]',
+              'copilot-pull-request-reviewer[bot]', 'gemini-code-assist[bot]',
+          }
+
+          def request(path, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(
+                  base + path, data=data,
+                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                           'Accept': 'application/vnd.github+json',
+                           'Content-Type': 'application/json',
+                           'User-Agent': 'ai-review-attribution'})
+              with urllib.request.urlopen(req, timeout=25) as response:
+                  return json.load(response)
+
+          def pages(path):
+              separator = '&' if '?' in path else '?'
+              for page in range(1, 101):
+                  chunk = request(f'{path}{separator}per_page=100&page={page}')
+                  yield from chunk
+                  if len(chunk) < 100:
+                      return
+              raise RuntimeError('GitHub pagination limit reached')
+
+          def check_post(item, author, infer_agent=False):
+              body = item.get('body') or ''
+              if not body.strip():
+                  return False
+              login = (item.get('user') or {}).get('login', '').casefold()
+              if (login != author and login not in ai_reviewers
+                      and item.get('author_association') not in {'OWNER', 'MEMBER', 'COLLABORATOR'}):
+                  return False
+              first = body.splitlines()[0]
+              visible = next((line for line in body.splitlines() if line.strip()), '')
+              is_review = bool(declaration.match(visible)) or (infer_agent and login in ai_reviewers)
+              return is_review and not label.fullmatch(first)
+
+          bot_review_summary = re.compile(
+              r'^#{1,6}[ \t]+(?:review summary|code review|pull request overview)\b',
+              re.IGNORECASE | re.MULTILINE,
+          )
+
+          def inspect(pr):
+              number = pr['number']
+              author = pr['user']['login'].casefold()
+              pull = f'{repo}/pulls/{number}'
+              invalid = []
+              for review in pages(pull + '/reviews'):
+                  if review['state'] in {'APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'} and check_post(review, author, True):
+                      invalid.append(f'review {review["id"]}')
+              for note in pages(pull + '/comments'):
+                  if check_post(note, author, not note.get('in_reply_to_id')):
+                      invalid.append(f'inline comment {note["id"]}')
+              for note in pages(f'{repo}/issues/{number}/comments'):
+                  if check_post(note, author, bool(bot_review_summary.search(note.get('body') or ''))):
+                      invalid.append(f'PR comment {note["id"]}')
+              if invalid:
+                  print(f'PR #{number} needs AI review attribution on ' + ', '.join(invalid), flush=True)
+              return bool(invalid)
+
+          # This job is serialized by SHA across all event types. Read the
+          # current PR and review state only after acquiring that slot.
+          prs = [pr for pr in pages(f'{repo}/pulls?state=open') if pr['head']['sha'] == sha]
+          if not prs:
+              raise SystemExit(0)
+
+          payload = {'context': context, 'target_url': run_url}
+          try:
+              findings = [inspect(pr) for pr in prs]
+              invalid = any(findings)
+          except Exception:
+              request(f'{repo}/statuses/{sha}', {
+                  **payload, 'state': 'error', 'description': 'Could not verify AI review attribution',
+              })
+              raise
+          request(f'{repo}/statuses/{sha}', {
+              **payload, 'state': 'failure' if invalid else 'success',
+              'description': 'Use AI review (Agent, Model)' if invalid else 'AI review attribution checked',
+          })
+          if invalid:
+              raise SystemExit('An AI review is missing the required first line')
